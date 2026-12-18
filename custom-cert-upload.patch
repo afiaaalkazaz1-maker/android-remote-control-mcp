@@ -1,0 +1,209 @@
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SecuritySettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SecuritySettingsScreen.kt
+index 09705f9..0c15f0b 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SecuritySettingsScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SecuritySettingsScreen.kt
+@@ -2,6 +2,9 @@
+ 
+ package com.danielealbano.androidremotecontrolmcp.ui.screens.settings
+ 
++import android.net.Uri
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.animation.AnimatedVisibility
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+@@ -17,6 +20,7 @@ import androidx.compose.foundation.selection.selectable
+ import androidx.compose.foundation.selection.selectableGroup
+ import androidx.compose.foundation.selection.toggleable
+ import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.Button
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.OutlinedTextField
+@@ -27,10 +31,15 @@ import androidx.compose.material3.TopAppBar
+ import androidx.compose.material3.minimumInteractiveComponentSize
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.text.input.PasswordVisualTransformation
+ import androidx.compose.ui.unit.dp
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+@@ -52,6 +61,14 @@ fun SecuritySettingsScreen(
+     val serverStatus by viewModel.serverStatus.collectAsStateWithLifecycle()
+     val hostnameInput by viewModel.hostnameInput.collectAsStateWithLifecycle()
+     val hostnameError by viewModel.hostnameError.collectAsStateWithLifecycle()
++    val certificateImportStatus by viewModel.certificateImportStatus.collectAsStateWithLifecycle()
++    val context = LocalContext.current
++    var pickedCertificateUri by remember { mutableStateOf<Uri?>(null) }
++    var certificatePassword by remember { mutableStateOf("") }
++    val certificatePicker =
++        rememberLauncherForActivityResult(
++            contract = ActivityResultContracts.OpenDocument(),
++        ) { uri -> pickedCertificateUri = uri }
+ 
+     val isEnabled =
+         serverStatus !is ServerStatus.Running &&
+@@ -143,6 +160,51 @@ fun SecuritySettingsScreen(
+                         }
+                     }
+ 
++                    if (serverConfig.certificateSource == CertificateSource.CUSTOM) {
++                        Spacer(modifier = Modifier.height(8.dp))
++                        Button(
++                            onClick = { certificatePicker.launch(arrayOf("*/*")) },
++                            enabled = isEnabled,
++                        ) {
++                            Text(stringResource(R.string.config_cert_pick_file))
++                        }
++                        pickedCertificateUri?.let { uri ->
++                            Spacer(modifier = Modifier.height(4.dp))
++                            Text(
++                                text = uri.lastPathSegment ?: uri.toString(),
++                                style = MaterialTheme.typography.bodyMedium,
++                            )
++                        }
++                        Spacer(modifier = Modifier.height(8.dp))
++                        OutlinedTextField(
++                            value = certificatePassword,
++                            onValueChange = { certificatePassword = it },
++                            label = { Text(stringResource(R.string.config_cert_password_label)) },
++                            singleLine = true,
++                            visualTransformation = PasswordVisualTransformation(),
++                            enabled = isEnabled,
++                            modifier = Modifier.fillMaxWidth(),
++                        )
++                        Spacer(modifier = Modifier.height(8.dp))
++                        Button(
++                            onClick = {
++                                pickedCertificateUri?.let { uri ->
++                                    viewModel.importCustomCertificate(context, uri, certificatePassword)
++                                }
++                            },
++                            enabled = isEnabled && pickedCertificateUri != null,
++                        ) {
++                            Text(stringResource(R.string.config_cert_import))
++                        }
++                        certificateImportStatus?.let { status ->
++                            Spacer(modifier = Modifier.height(8.dp))
++                            Text(
++                                text = status.resolve(),
++                                style = MaterialTheme.typography.bodyMedium,
++                            )
++                        }
++                    }
++
+                     if (serverConfig.certificateSource == CertificateSource.AUTO_GENERATED) {
+                         Spacer(modifier = Modifier.height(8.dp))
+                         OutlinedTextField(
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+index e59636c..6d495f3 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+@@ -21,6 +21,7 @@ import com.danielealbano.androidremotecontrolmcp.data.model.TunnelStatus
+ import com.danielealbano.androidremotecontrolmcp.data.model.toSettingErrorText
+ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsRepository
+ import com.danielealbano.androidremotecontrolmcp.di.IoDispatcher
++import com.danielealbano.androidremotecontrolmcp.mcp.CertificateManager
+ import com.danielealbano.androidremotecontrolmcp.mcp.ListenerSettingsCheck
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpListenerRules
+ import com.danielealbano.androidremotecontrolmcp.mcp.oauth.OAuthApprovalCoordinator
+@@ -37,6 +38,7 @@ import com.danielealbano.androidremotecontrolmcp.utils.CallsPermissions
+ import com.danielealbano.androidremotecontrolmcp.utils.Logger
+ import com.danielealbano.androidremotecontrolmcp.utils.PermissionUtils
+ import com.danielealbano.androidremotecontrolmcp.utils.UiText
++import com.danielealbano.androidremotecontrolmcp.utils.uiText
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.flow.MutableSharedFlow
+@@ -64,6 +66,7 @@ class MainViewModel
+         @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+         private val approvalCoordinator: OAuthApprovalCoordinator,
+         private val listenerRules: McpListenerRules,
++        private val certificateManager: CertificateManager,
+     ) : ViewModel() {
+         private val _serverConfig = MutableStateFlow(ServerConfig())
+         val serverConfig: StateFlow<ServerConfig> = _serverConfig.asStateFlow()
+@@ -100,6 +103,9 @@ class MainViewModel
+         private val _hostnameError = MutableStateFlow<UiText?>(null)
+         val hostnameError: StateFlow<UiText?> = _hostnameError.asStateFlow()
+ 
++        private val _certificateImportStatus = MutableStateFlow<UiText?>(null)
++        val certificateImportStatus: StateFlow<UiText?> = _certificateImportStatus.asStateFlow()
++
+         private val _isAccessibilityEnabled = MutableStateFlow(false)
+         val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
+ 
+@@ -331,6 +337,42 @@ class MainViewModel
+             }
+         }
+ 
++        /**
++         * Imports the custom .p12/.pfx certificate picked by the user, so the HTTPS server
++         * serves it when [CertificateSource.CUSTOM] is selected. The result is shown in
++         * [certificateImportStatus].
++         */
++        @Suppress("TooGenericExceptionCaught")
++        fun importCustomCertificate(
++            context: Context,
++            uri: Uri,
++            password: String,
++        ) {
++            viewModelScope.launch(ioDispatcher) {
++                val bytes =
++                    try {
++                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
++                    } catch (e: Exception) {
++                        Logger.e(TAG, "Could not read the picked certificate file", e)
++                        null
++                    }
++                if (bytes == null) {
++                    _certificateImportStatus.value = uiText(R.string.config_cert_import_unreadable)
++                    return@launch
++                }
++                val result = certificateManager.importCustomCertificate(bytes, password)
++                _certificateImportStatus.value =
++                    if (result.isSuccess) {
++                        uiText(R.string.config_cert_import_success)
++                    } else {
++                        uiText(
++                            R.string.config_cert_import_failed,
++                            result.exceptionOrNull()?.message ?: "unknown error",
++                        )
++                    }
++            }
++        }
++
+         fun updateCertificateHostname(hostname: String) {
+             _hostnameInput.value = hostname
+ 
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 27e5441..01ad9a5 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -680,6 +680,18 @@
+     <string name="config_cert_custom">Custom certificate (.p12/.pfx)</string>
+     <!-- Settings, Security: label of the text field for the hostname written in the generated certificate -->
+     <string name="config_hostname_label">Certificate hostname</string>
++    <!-- Settings, Security: button that opens the file picker for a custom certificate -->
++    <string name="config_cert_pick_file">Choose certificate file (.p12/.pfx)</string>
++    <!-- Settings, Security: label of the password field for the custom certificate file -->
++    <string name="config_cert_password_label">Certificate password</string>
++    <!-- Settings, Security: button that imports the picked custom certificate -->
++    <string name="config_cert_import">Import certificate</string>
++    <!-- Settings, Security: shown after a custom certificate was imported -->
++    <string name="config_cert_import_success">Certificate imported. Start the server to use it.</string>
++    <!-- Settings, Security: shown when importing a custom certificate failed; %1$s is the reason -->
++    <string name="config_cert_import_failed">Import failed: %1$s</string>
++    <!-- Settings, Security: shown when the picked certificate file could not be read -->
++    <string name="config_cert_import_unreadable">Could not read the selected file</string>
+     <!-- Error under the certificate hostname field of Settings, Security, when it is empty -->
+     <string name="certificate_hostname_error_empty">Certificate hostname must not be empty</string>
+     <!-- Error under the certificate hostname field of Settings, Security -->
